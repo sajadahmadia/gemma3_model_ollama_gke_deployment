@@ -1,0 +1,56 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ollama-gemma
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: ollama-gemma
+  template:
+    metadata:
+      labels:
+        app: ollama-gemma
+    spec:
+      containers:
+        - name: ollama-gemma-container
+          image: ollama/ollama:latest
+          resources:
+            requests:
+              cpu: "8"
+              memory: "8Gi"
+              ephemeral-storage: "10Gi"
+            limits:
+              cpu: "8"
+              memory: "8Gi"
+              ephemeral-storage: "10Gi"
+          # We use a script to start the server and pull the model
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              ollama serve &
+              OLLAMA_PID=$!
+              echo "Waiting for Ollama server to start..."
+              sleep 5
+              echo "Pulling Gemma model..."
+              ollama pull gemma3:1b
+              echo "Model pulled. Ready to serve."
+              wait $OLLAMA_PID
+          ports:
+            - containerPort: 11434
+          env:
+            - name: OLLAMA_HOST
+              value: "0.0.0.0"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: llm-service
+spec:
+  selector:
+    app: ollama-gemma
+  type: ClusterIP
+  ports:
+    - protocol: TCP
+      port: 8000
+      targetPort: 11434
