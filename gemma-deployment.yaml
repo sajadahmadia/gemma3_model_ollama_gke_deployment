@@ -4,6 +4,8 @@ metadata:
   name: ollama-gemma
 spec:
   replicas: 1
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: ollama-gemma
@@ -17,12 +19,12 @@ spec:
           image: ollama/ollama:latest
           resources:
             requests:
-              cpu: "8"
-              memory: "8Gi"
+              cpu: "2"
+              memory: "4Gi"
               ephemeral-storage: "10Gi"
             limits:
-              cpu: "8"
-              memory: "8Gi"
+              cpu: "2"
+              memory: "4Gi"
               ephemeral-storage: "10Gi"
           # We use a script to start the server and pull the model
           command: ["/bin/bash", "-c"]
@@ -41,6 +43,23 @@ spec:
           env:
             - name: OLLAMA_HOST
               value: "0.0.0.0"
+          volumeMounts:
+            - name: ollama-data
+              mountPath: /root/.ollama
+      volumes:
+        - name: ollama-data
+          persistentVolumeClaim:
+            claimName: ollama-models
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: ollama-models
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 20Gi
 ---
 apiVersion: v1
 kind: Service

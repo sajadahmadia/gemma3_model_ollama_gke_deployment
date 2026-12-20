@@ -58,10 +58,16 @@ People talk to the UI; the UI talks to the model privately.
 You need:
 
 - A domain you control, for example `gemma.example.com`.
-- Your project: `PROJECT_ID=dbt-pet03`, region `europe-west1`.
+- Your project: `PROJECT_ID=dbt-pet03`, region `europe-west4`.
 - The cluster already running (from `gke_setup.sh`).
 
 In the steps below, replace `gemma.example.com` with your real domain.
+
+> ℹ️ **Ollama version:** `gemma-deployment.yaml` uses a recent Ollama image
+> (`ollama/ollama:latest`). An older tag like `0.12.10` fails to pull `gemma3` with a
+> `412 ... requires a newer version of Ollama` error. Keep a recent version, and once
+> it works, pin the exact version (see what `latest` resolved to) so a future image
+> change cannot break the pull again.
 
 ---
 
@@ -100,14 +106,39 @@ kubectl create secret generic iap-oauth \
 **What this means:** IAP needs permission to use Google login. The client ID and
 secret are that permission. We store them safely inside the cluster.
 
+> ⚠️ **Important for the manual client:** in the OAuth client settings you MUST add
+> this **authorized redirect URI**, or login fails with `redirect_uri_mismatch`:
+> ```
+> https://iap.googleapis.com/v1/oauth/clientIds/YOUR_CLIENT_ID:handleRedirect
+> ```
+
+> 💡 **Easier option:** newer GKE can use a **Google-managed OAuth client**. Then you
+> skip this whole step and the secret — just set `iap.enabled: true` in Step 5 with no
+> `oauthclientCredentials`. Check the current GKE "IAP for Ingress" page to confirm it
+> is available in your project, and use it if so.
+
 ---
 
 ## Step 3 — Keep the Model on a Disk (PVC)
 
-Add a small disk to the Ollama deployment so the model is downloaded **once**.
+First create the disk itself (this is the missing piece — the volume must exist):
 
 ```yaml
-# add a volume to the Ollama pod, mounted at /root/.ollama
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: ollama-models
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 20Gi
+```
+
+Then attach it to the Ollama deployment so the model is downloaded **once**:
+
+```yaml
+# in the Ollama Deployment spec.template.spec:
 volumeMounts:
   - name: ollama-data
     mountPath: /root/.ollama
@@ -116,6 +147,16 @@ volumes:
     persistentVolumeClaim:
       claimName: ollama-models
 ```
+
+> ⚠️ Also set the deploy's update strategy to **Recreate**:
+> ```yaml
+> spec:
+>   strategy:
+>     type: Recreate
+> ```
+> **Why:** this disk type (ReadWriteOnce) can attach to only one pod at a time. The
+> default "RollingUpdate" tries to start a new pod before the old one lets go, so it
+> gets **stuck forever**. `Recreate` stops the old pod first, then starts the new one.
 
 **What this means:** Without this, every restart re-downloads Gemma (slow, and the
 cause of your earlier problems). With a disk, the model stays.
@@ -131,9 +172,24 @@ where the model lives:
 env:
   - name: OLLAMA_BASE_URL
     value: "http://llm-service:8000"   # your existing Ollama service
+resources:
+  requests:
+    cpu: "500m"
+    memory: "1Gi"
+volumeMounts:
+  - name: webui-data
+    mountPath: /app/backend/data   # accounts + chat history live here
+volumes:
+  - name: webui-data
+    persistentVolumeClaim:
+      claimName: open-webui-data   # create this PVC too, like in Step 3
 ```
 
 Open WebUI listens on port **8080**.
+
+> ⚠️ Give Open WebUI its **own** disk (`open-webui-data`). Without it, every restart
+> wipes all user accounts and chat history. It also needs `resources.requests` — if you
+> leave them out, Autopilot picks defaults for you (and the cost is harder to predict).
 
 **What this means:** This is the website people will actually open and chat in.
 It sends their questions to your private Ollama service.
@@ -148,11 +204,16 @@ kind: BackendConfig
 metadata:
   name: iap-config
 spec:
+  timeoutSec: 600          # LLM answers are slow; the default 30s causes 502/504 errors
   iap:
     enabled: true
     oauthclientCredentials:
       secretName: iap-oauth
 ```
+
+> ⚠️ Keep `timeoutSec: 600`. The load balancer's default wait is only **30 seconds**.
+> A model reply can take longer than that, and without this line the connection is cut
+> in the middle of the answer (you see a 502 or 504 error).
 
 Then add this label to the Open WebUI **Service**:
 
@@ -227,6 +288,10 @@ gcloud iap web add-iam-policy-binding \
 
 (You find `BACKEND_SERVICE_NAME` with `gcloud compute backend-services list`.)
 
+> ⚠️ **Order matters:** the backend service does not exist until the Ingress (Step 7)
+> has finished building the load balancer. So run this step **after** Step 7, once
+> `gcloud compute backend-services list` actually shows a name (like `k8s1-...`).
+
 **What this means:** Only the Google accounts you list here can open the website.
 Everyone else gets stopped at the login.
 
@@ -272,7 +337,7 @@ Bigger model = better answers, but higher cost.
 ## What Will It Cost? (per month, rough)
 
 GKE Autopilot charges for the **CPU and memory your pods ask for**, not for servers.
-Prices are approximate (europe-west1, running all day) and can change — always check
+Prices are approximate (europe-west4, running all day) and can change — always check
 the current rates.
 
 > ⚠️ Your current manifest asks for **8 vCPU + 8Gi**. That is very big for a 1b model
@@ -293,6 +358,11 @@ the current rates.
 
 A **GPU** (for the bigger models) is a big jump: about **$500–700/month** if it runs
 all day. Only use it when you really need it.
+
+> ℹ️ **Not in the table:** the load balancer also charges a small amount **per GB of
+> traffic** it handles, plus **internet egress** (data leaving Google). These depend on
+> how much you use it, so they are extra on top of the numbers above — small for a
+> personal project, but not zero.
 
 ---
 

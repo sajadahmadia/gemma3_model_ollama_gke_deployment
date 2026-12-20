@@ -1,0 +1,125 @@
+# Public-facing stack for openllm.space:
+# Disk for Open WebUI accounts + chat history (survives restarts).
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: open-webui-data
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 5Gi
+---
+# The chat website that sits in front of Ollama.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: open-webui
+spec:
+  replicas: 1
+  # RWO disk attaches to one pod at a time; Recreate avoids a stuck rollout.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: open-webui
+  template:
+    metadata:
+      labels:
+        app: open-webui
+    spec:
+      containers:
+        - name: open-webui
+          image: ghcr.io/open-webui/open-webui:main
+          ports:
+            - containerPort: 8080
+          env:
+            - name: OLLAMA_BASE_URL
+              value: "http://llm-service:8000"
+            - name: ENABLE_TITLE_GENERATION
+              value: "False"
+            - name: ENABLE_TAGS_GENERATION
+              value: "False"
+            - name: ENABLE_AUTOCOMPLETE_GENERATION
+              value: "False"
+            - name: ENABLE_FOLLOW_UP_GENERATION
+              value: "False"
+            - name: ENABLE_RETRIEVAL_QUERY_GENERATION
+              value: "False"
+            - name: ENABLE_WEB_SEARCH
+              value: "False"
+            - name: ENABLE_CODE_INTERPRETER
+              value: "False"
+          resources:
+            requests:
+              cpu: "500m"
+              memory: "1Gi"
+            limits:
+              cpu: "500m"
+              memory: "1Gi"
+          volumeMounts:
+            - name: webui-data
+              mountPath: /app/backend/data
+      volumes:
+        - name: webui-data
+          persistentVolumeClaim:
+            claimName: open-webui-data
+---
+# Expose Open WebUI inside the cluster; the annotation wires IAP to it.
+apiVersion: v1
+kind: Service
+metadata:
+  name: open-webui
+  annotations:
+    cloud.google.com/backend-config: '{"default":"iap-config"}'
+spec:
+  selector:
+    app: open-webui
+  type: ClusterIP
+  ports:
+    - protocol: TCP
+      port: 8080
+      targetPort: 8080
+---
+# The guard: turns on Google login (IAP) and gives slow LLM replies enough time.
+apiVersion: cloud.google.com/v1
+kind: BackendConfig
+metadata:
+  name: iap-config
+spec:
+  timeoutSec: 600 # default 30s cuts off long model answers (502/504)
+  iap:
+    enabled: true
+    oauthclientCredentials:
+      secretName: iap-oauth
+---
+# Free HTTPS certificate for the domain (Google creates + renews it).
+apiVersion: networking.gke.io/v1
+kind: ManagedCertificate
+metadata:
+  name: gemma-cert
+spec:
+  domains:
+    - openllm.space
+---
+# The public door: builds the load balancer, attaches the fixed IP + cert.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: gemma-ingress
+  annotations:
+    kubernetes.io/ingress.global-static-ip-name: "gemma-ip"
+    networking.gke.io/managed-certificates: "gemma-cert"
+    kubernetes.io/ingress.class: "gce"
+spec:
+  rules:
+    - host: openllm.space
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: open-webui
+                port:
+                  number: 8080

@@ -2,7 +2,7 @@
 set -euo pipefail
 
 PROJECT_ID=dbt-pet03
-REGION=europe-west1
+REGION=europe-west4
 
 echo "setting up the cluster ... "
 gcloud container clusters create-auto gemma-cluster \
