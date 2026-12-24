@@ -1,3 +1,5 @@
+<!-- Gemma 3 (1B) on GKE Autopilot with Ollama, behind Google login. -->
+
 # Gemma 3 on GKE with Ollama
 
 Run Google's open model **Gemma 3 (1B)** on your own cloud infrastructure, and
